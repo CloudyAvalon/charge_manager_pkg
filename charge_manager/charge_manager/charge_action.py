@@ -178,9 +178,12 @@ class ChargeAction(Node):
         env_camera_check = os.environ.get('CHARGE_ACTION_ENABLE_CAMERA_CHECK', 'true')
         self.declare_parameter("enable_camera_check", env_camera_check.lower() == 'true')
         self.enable_camera_check = self.get_parameter("enable_camera_check").get_parameter_value().bool_value
+        env_switch_resl = os.environ.get('CHARGE_ACTION_ENABLE_SWITCH_RESOLUTION', 'true')
+        self.declare_parameter("enable_switch_resl", env_switch_resl.lower() == 'true')
+        self.enable_switch_resl = self.get_parameter("enable_switch_resl").get_parameter_value().bool_value
         self.get_logger().info(
             f'camera check: enable={self.enable_camera_check}, topic={self.camera_image_topic}, '
-            f'data_timeout={self.camera_data_timeout}s')
+            f'data_timeout={self.camera_data_timeout}s, env_switch_resl={self.enable_switch_resl}')
         self.camera_last_data_time = 0.0
         camera_image_qos = QoSProfile(depth=1)
         camera_image_qos.reliability = ReliabilityPolicy.BEST_EFFORT
@@ -414,7 +417,7 @@ class ChargeAction(Node):
             self.bluetooth_setup = False
         
         # switch resolution to 1280x1024
-        if not self.resolution_high and not self.dock_completed and not self.stop_loop and not self.switch_resolution_executing:
+        if self.enable_switch_resl and not self.resolution_high and not self.dock_completed and not self.stop_loop and not self.switch_resolution_executing:
             self.get_logger().info('-------- call /rgb_camera_manager_server/switch_resolution service with resolution:1280x1024 --------')
             self.switch_resolution_executing = True
             request = SwitchResolution.Request()
