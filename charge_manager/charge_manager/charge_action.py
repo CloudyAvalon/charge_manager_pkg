@@ -79,8 +79,9 @@ class ChargeAction(Node):
         self.is_undocking_state_sub_ = self.create_subscription(Bool, 'is_undocking_state', self.is_undocking_state_sub_callback, 1, callback_group=self.cb_group)
 
 
-        # sub for battery
-        self.battery_sub_ = self.create_subscription(Battery, 'battery', self.battery_sub_callback, 10, callback_group=self.cb_group)
+        # 高频话题订阅延迟到回充 action 执行期间创建, 空闲时不订阅
+        self.battery_sub_ = None
+        self.raw_vel_sub = None
 
         # sub for /charger_position_bool        
         charger_position_bool_qos = QoSProfile(depth=1)
@@ -95,9 +96,6 @@ class ChargeAction(Node):
         charger_state_qos.history = HistoryPolicy.KEEP_LAST
         charger_state_qos.durability = DurabilityPolicy.VOLATILE
         self.charger_state_sub = self.create_subscription(ChargeState, '/charger/state', self.charger_state_sub_callback, charger_state_qos, callback_group=self.cb_group)
-
-        # sub for /raw_vel ； 如果机器人充电状态下，轮子检测到速度就停止充电状态
-        self.raw_vel_sub = self.create_subscription(Velocities, 'raw_vel', self.raw_vel_sub_callback, 5, callback_group=self.cb_group)
 
         # pub for /is_docking_state
         self.is_docking_state_pub = self.create_publisher(Bool, 'is_docking_state', 1, callback_group=self.cb_group)
@@ -256,6 +254,8 @@ class ChargeAction(Node):
         return True
     
     def init_params(self):        
+        # 每次回充流程开始时清空上一流程遗留的电量状态
+        self.battery_ = 0.0
         # 初始化蓝牙相关参数
         self.mac = ''
         self.bluetooth_connected = False
@@ -339,6 +339,24 @@ class ChargeAction(Node):
         self.get_logger().info(
             f'publish /charge/error_info: session={msg.session_id or "<empty>"}, code={code}, '
             f'message={message}, source=charge_action')
+
+    def _create_action_subscriptions(self):
+        """回充 action 执行期间订阅高频话题, 空闲时不订阅。"""
+        if self.battery_sub_ is None:
+            self.battery_sub_ = self.create_subscription(
+                Battery, 'battery', self.battery_sub_callback, 10, callback_group=self.cb_group)
+        if self.raw_vel_sub is None:
+            self.raw_vel_sub = self.create_subscription(
+                Velocities, 'raw_vel', self.raw_vel_sub_callback, 5, callback_group=self.cb_group)
+
+    def _destroy_action_subscriptions(self):
+        """回充 action 结束后释放高频话题订阅。"""
+        if self.battery_sub_ is not None:
+            self.destroy_subscription(self.battery_sub_)
+            self.battery_sub_ = None
+        if self.raw_vel_sub is not None:
+            self.destroy_subscription(self.raw_vel_sub)
+            self.raw_vel_sub = None
 
     def is_undocking_state_sub_callback(self, msg):
         self.is_undocking_state = msg.data
@@ -640,11 +658,14 @@ class ChargeAction(Node):
             except Exception:
                 self.get_logger().error(f'_execute_guarded exception:\n{traceback.format_exc()}')
             return result
+        finally:
+            self._destroy_action_subscriptions()
 
     # charge_action 服务端 execute_callback
     def charge_action_execute_callback(self, goal_handle):
         self.get_logger().info("charge_action_execute_callback.")
         self.init_params()
+        self._create_action_subscriptions()
         self.mac = goal_handle.request.mac
         re_restore = goal_handle.request.restore
         re_charge_type = goal_handle.request.type
