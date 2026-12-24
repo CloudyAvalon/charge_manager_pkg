@@ -125,12 +125,8 @@ class ChargeAction(Node):
         self.dock_client_ = ActionClient(self, Dock, "dock", callback_group=self.cb_group)
 
         # /charger/start client
-        self.charger_start_client_ = self.create_client(EmptyForSrv, '/charger/start', callback_group=self.cb_group)
-        self.charger_start_client_last_request_time = time.time()
-
-        # bluetooth start/stop client
-        # self.bluetooth_start_client_ = self.create_client(StartBluetooth, '/bluetooth/start', callback_group=self.cb_group)
-        # self.bluetooth_stop_client_ = self.create_client(StopBluetooth, '/bluetooth/stop', callback_group=self.cb_group)
+        # self.charger_start_client_ = self.create_client(EmptyForSrv, '/charger/start', callback_group=self.cb_group)
+        # self.charger_start_client_last_request_time = time.time()
         
         # 创建 charge action 服务端
         self.charge_action_server_ = ActionServer(self, Charge, 'charge', 
@@ -501,10 +497,11 @@ class ChargeAction(Node):
             self.dock_client_sendgoal_future.add_done_callback(self.dock_response_callback)
         else:
             if self.charger_state.has_contact and not self.charger_state.is_charging:
-                request = EmptyForSrv.Request()
-                if time.time() - self.charger_start_client_last_request_time > 2.0:
-                    self.charger_start_client_.call_async(request)
-                    self.charger_start_client_last_request_time = time.time()
+                pass
+                # request = EmptyForSrv.Request()
+                # if time.time() - self.charger_start_client_last_request_time > 2.0:
+                #     self.charger_start_client_.call_async(request)
+                #     self.charger_start_client_last_request_time = time.time()
             elif self.charger_state.has_contact and self.charger_state.is_charging:
                 self.feedback_msg.state = ChargeActionState.charging
             else:

@@ -52,7 +52,7 @@ CHARGE_ERROR_MESSAGES = {
     ChargeErrorCode.UNKNOWN: 'unknown',
 }
 
-# /charger/start_docking2 等待底层 /charge action 结果的兜底超时
+# /charger/start_docking2 等待 charger_state.has_contact 变为 True 的兜底超时
 DOCKING2_RESULT_TIMEOUT = 600.0
 # mac 格式: XX:XX:XX:XX:XX:XX
 MAC_PATTERN = re.compile(r'([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}')
@@ -190,9 +190,8 @@ class chargeManager(Node):
         # 本次 session 收到的首个错误信息
         self.charge_error = None
         self.charge_error_event = threading.Event()
-        # start_docking2 提前成功标准: 连续两次 feedback 为 charging(不等整个 action 结束)
-        self.charge_charging_consecutive = 0
-        self.charge_charging_event = threading.Event()
+        # 对接完成判据: charger_state.has_contact == True (由 /charger/state2 更新)。
+        # 充电启停由 /charger/start、/charger/start2 独立触发, 对接服务不等待充电状态。
 
         # restore charge
         self.get_logger().info('restore charging or not ...')
@@ -496,9 +495,6 @@ class chargeManager(Node):
             self.charge_session = self._new_charge_session()
             self.charge_error = None
             self.charge_error_event.clear()
-            # 重置"连续两次 charging"判断
-            self.charge_charging_consecutive = 0
-            self.charge_charging_event.clear()
             self.get_logger().info(f'/charger/start_docking2: session={self.charge_session}')
             self.charger_state.is_docking = True
             charge_msg = Charge.Goal()
@@ -532,12 +528,12 @@ class chargeManager(Node):
             goal_accepted = True
             charge_get_future_result = goal_handle.get_result_async()
 
-            # 等待首个匹配 session 的 /charge/error_info, 或 action 结果, 或兜底超时
+            # 等待首个匹配 session 的 /charge/error_info、has_contact 变为 True、action 结果, 或兜底超时
             end = time.monotonic() + DOCKING2_RESULT_TIMEOUT
             while time.monotonic() < end:
                 if self.charge_error_event.wait(0.1):
                     break
-                if self.charge_charging_event.is_set():
+                if self.charger_state.has_contact:
                     break
                 if charge_get_future_result.done():
                     break
@@ -553,14 +549,14 @@ class chargeManager(Node):
                 response.message = message
                 return response
 
-            if self.charge_charging_event.is_set():
-                # 已连续两次收到 charging feedback: 判定回充成功并提前返回, 不等整个 action 结束, 不重置session, 该情况下不重置session
+            if self.charger_state.has_contact:
+                # has_contact == True 即对接完成, 不等待充电状态, 不触发充电
                 self.charge_session = ''
                 self.charger_state.is_docking = False
                 response.code = ChargeErrorCode.SUCCESS
                 response.message = 'success'
                 self.get_logger().info(
-                    '/charger/start_docking2: charge action entered charging state twice consecutively, return success')
+                    '/charger/start_docking2: charger_state.has_contact is True, docking finished, return success')
                 return response
 
             if not charge_get_future_result.done():
@@ -615,14 +611,6 @@ class chargeManager(Node):
         try:
             state = feedback_msg.feedback.state
             self.get_logger().info(f"=== charge action Feedback ===     {state}", throttle_duration_sec=10)
-            # start_docking2 提前成功标准: 连续两次 feedback 为 'charging'
-            # (对应 charge_action 的 ChargeActionState.charging), 非 charging 则计数清零
-            if state == 'charging':
-                self.charge_charging_consecutive += 1
-                if self.charge_charging_consecutive >= 2:
-                    self.charge_charging_event.set()
-            else:
-                self.charge_charging_consecutive = 0
         except Exception:
             self.get_logger().error(f'charge_action_feedback_callback exception:\n{traceback.format_exc()}')
 
