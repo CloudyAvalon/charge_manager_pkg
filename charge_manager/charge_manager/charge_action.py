@@ -23,7 +23,6 @@ from capella_ros_msg.msg import Battery
 from capella_ros_service_interfaces.msg import ChargeState, RgbCameraResolution
 from std_srvs.srv import Empty as EmptyForSrv
 from std_msgs.msg import Bool
-from sensor_msgs.msg import Image
 from geometry_msgs.msg import Twist
 from capella_ros_msg.msg import Velocities
 from capella_ros_msg.srv import TurnoffPcPower
@@ -180,26 +179,22 @@ class ChargeAction(Node):
         self.get_logger().info(
             f'camera check: enable={self.enable_camera_check}, topic={self.camera_image_topic}, '
             f'data_timeout={self.camera_data_timeout}s, env_switch_resl={self.enable_switch_resl}')
+        # 最近确认图像话题存在发布者的时间(也是切换分辨率后的宽限期起点)
         self.camera_last_data_time = 0.0
-        camera_image_qos = QoSProfile(depth=1)
-        camera_image_qos.reliability = ReliabilityPolicy.BEST_EFFORT
-        camera_image_qos.history = HistoryPolicy.KEEP_LAST
-        camera_image_qos.durability = DurabilityPolicy.VOLATILE
-        self.camera_image_sub_ = self.create_subscription(
-            Image, self.camera_image_topic, self.camera_image_sub_callback, camera_image_qos,
-            callback_group=self.cb_group)
     
         # 尝试从文件读取上次断电时间
         self.load_last_power_off_time()
         
-    def camera_image_sub_callback(self, msg):
-        """只记录最新一帧的时间, 用于判断相机是否有数据。"""
-        self.camera_last_data_time = time.time()
-
     def camera_has_data(self):
-        """相机在 camera_data_timeout 秒内是否发布过图像。"""
+        """camera_data_timeout 秒内是否观察到相机图像话题的发布者。
+
+        不订阅 Image 话题, 仅通过 ROS 图查询判断发布者是否存在;
+        发现发布者时刷新时间戳, 保留超时宽限与发布者失联判定语义。
+        """
         if not self.enable_camera_check:
             return True
+        if self.count_publishers(self.camera_image_topic) > 0:
+            self.camera_last_data_time = time.time()
         if self.camera_last_data_time <= 0.0:
             return False
         return (time.time() - self.camera_last_data_time) <= self.camera_data_timeout
@@ -418,7 +413,7 @@ class ChargeAction(Node):
             self.switch_resolution_executing = True
             request = SwitchResolution.Request()
             request.resolution_mode = SwitchResolution.Request.RESOLUTION_HIGH
-            #重置相机无数据时间
+            # 重置相机就绪判定的宽限期起点
             self.camera_last_data_time = time.time()
             if self.switch_resolution_client_.wait_for_service(2.0):
                 self.future_switch_resolution = self.switch_resolution_client_.call_async(request)
@@ -429,14 +424,14 @@ class ChargeAction(Node):
                     'service /rgb_camera_manager_server/switch_resolution not ready!')
                 
         if self.resolution_high and not self.camera_has_data():
-            # 相机无数据: 上报 20 camera not ready(只上报一次, 停止由上层 stop 触发)
+            # 相机图像话题无发布者: 上报 20 camera not ready(只上报一次, 停止由上层 stop 触发)
             self.get_logger().info(
-                f'camera not ready: no data on {self.camera_image_topic} within '
-                f'{self.camera_data_timeout}s, skip switch_resolution',
+                f'camera not ready: no publisher on {self.camera_image_topic} within '
+                f'{self.camera_data_timeout}s',
                 throttle_duration_sec=5.0)
             self.publish_charge_error(
                 ChargeErrorCode.CAMERA_NOT_READY,
-                f'camera not ready: no data on {self.camera_image_topic} within {self.camera_data_timeout}s')
+                f'camera not ready: no publisher on {self.camera_image_topic} within {self.camera_data_timeout}s')
                 
         
         if not self.apriltag_detecting and not self.stop_loop and not self.start_apriltag_detecting_executing:
